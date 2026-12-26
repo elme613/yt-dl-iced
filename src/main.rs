@@ -3,6 +3,7 @@
 mod downloader;
 mod theme;
 mod tools;
+mod updater;
 
 use downloader::{DownloadRequest, OutputFormat, ProgressEvent, VideoQuality};
 use iced::futures::SinkExt;
@@ -14,6 +15,7 @@ use iced::{Alignment, Element, Font, Length, Size, Task};
 use std::path::PathBuf;
 use theme::{Appearance, Win11Palette};
 use tools::{ResolvedTools, SetupEvent};
+use updater::{UpdateEvent, UpdateInfo};
 
 const MAX_LOG_LINES: usize = 200;
 
@@ -61,7 +63,9 @@ struct App {
     quality: VideoQuality,
     allow_playlist: bool,
     is_setting_up: bool,
+    is_updating: bool,
     is_downloading: bool,
+    available_update: Option<UpdateInfo>,
     tools: ResolvedTools,
     progress: f32,
     speed: String,
@@ -86,6 +90,10 @@ enum Message {
     StartDownload,
     CancelDownload,
     SetupEvent(SetupEvent),
+    UpdateAvailable(Option<UpdateInfo>),
+    StartUpdate,
+    DismissUpdate,
+    UpdateEvent(UpdateEvent),
     DownloadEvent(ProgressEvent),
     ClearLogs,
 }
@@ -96,6 +104,7 @@ impl App {
     }
 
     fn new() -> (Self, Task<Message>) {
+        updater::cleanup_old_binary();
         let appearance = Appearance::detect_windows();
         let output_dir = dirs::download_dir()
             .or_else(dirs::home_dir)
@@ -109,7 +118,7 @@ impl App {
             "準備完了".to_string()
         };
 
-        let init_task = if is_setting_up {
+        let setup_task = if is_setting_up {
             let current = detected.clone();
             let stream = iced::stream::channel(
                 128,
@@ -126,6 +135,9 @@ impl App {
             Task::none()
         };
 
+        let update_check_task =
+            Task::perform(updater::check_for_update(), Message::UpdateAvailable);
+
         (
             Self {
                 appearance,
@@ -135,7 +147,9 @@ impl App {
                 quality: VideoQuality::Best,
                 allow_playlist: false,
                 is_setting_up,
+                is_updating: false,
                 is_downloading: false,
+                available_update: None,
                 tools: detected,
                 progress: 0.0,
                 speed: String::new(),
@@ -146,7 +160,7 @@ impl App {
                 show_logs: true,
                 active_task: None,
             },
-            init_task,
+            Task::batch([setup_task, update_check_task]),
         )
     }
 
@@ -207,7 +221,7 @@ impl App {
                 Task::none()
             }
             Message::StartDownload => {
-                if self.is_downloading || self.is_setting_up {
+                if self.is_downloading || self.is_setting_up || self.is_updating {
                     return Task::none();
                 }
                 let Some(ytdlp_path) = self.tools.ytdlp.clone() else {
@@ -304,6 +318,68 @@ impl App {
                 }
                 Task::none()
             }
+            Message::UpdateAvailable(info) => {
+                if let Some(ref update) = info {
+                    self.push_log(format!(
+                        "新しいバージョン {} が利用可能です（現在 v{}）",
+                        update.version,
+                        updater::CURRENT_VERSION
+                    ));
+                }
+                self.available_update = info;
+                Task::none()
+            }
+            Message::StartUpdate => {
+                if self.is_updating || self.is_downloading {
+                    return Task::none();
+                }
+                let Some(info) = self.available_update.clone() else {
+                    return Task::none();
+                };
+                self.is_updating = true;
+                self.progress = 0.0;
+                self.speed.clear();
+                self.eta.clear();
+                self.status = format!("{} へ更新中...", info.version);
+                self.push_log(format!("アプリの更新を開始: {}", info.version));
+
+                let stream = iced::stream::channel(
+                    64,
+                    move |mut sender: iced::futures::channel::mpsc::Sender<Message>| async move {
+                        updater::download_and_apply_update(info, |event| {
+                            let _ = sender.try_send(Message::UpdateEvent(event));
+                        })
+                        .await;
+                        let _ = sender.flush().await;
+                    },
+                );
+                Task::run(stream, |msg| msg)
+            }
+            Message::DismissUpdate => {
+                self.available_update = None;
+                Task::none()
+            }
+            Message::UpdateEvent(event) => {
+                match event {
+                    UpdateEvent::Progress { percent, detail } => {
+                        self.progress = percent;
+                        self.speed = detail;
+                        self.status = format!("アプリを更新中... {percent:.1}%");
+                    }
+                    UpdateEvent::Finished(Ok(())) => {
+                        self.is_updating = false;
+                        self.status = "再起動しています...".to_string();
+                    }
+                    UpdateEvent::Finished(Err(err)) => {
+                        self.is_updating = false;
+                        self.progress = 0.0;
+                        self.speed.clear();
+                        self.status = format!("更新エラー: {err}");
+                        self.push_log(format!("更新エラー: {err}"));
+                    }
+                }
+                Task::none()
+            }
             Message::DownloadEvent(event) => {
                 match event {
                     ProgressEvent::Progress {
@@ -367,8 +443,8 @@ impl App {
                 .style(theme::danger_button(p))
                 .padding([9, 20])
                 .width(Length::Fixed(126.0))
-        } else if self.is_setting_up {
-            button(text("準備中...").size(13).align_x(Alignment::Center))
+        } else if self.is_setting_up || self.is_updating {
+            button(text(if self.is_updating { "更新中..." } else { "準備中..." }).size(13).align_x(Alignment::Center))
                 .style(theme::standard_button(p))
                 .padding([9, 20])
                 .width(Length::Fixed(126.0))
@@ -555,9 +631,56 @@ impl App {
         .size(11)
         .color(p.text_tertiary);
 
-        column![url_card, settings_card, progress_card, log_section, footer]
+        let mut root = column![].spacing(12);
+
+        if let Some(ref update) = self.available_update {
+            let banner_btn = if self.is_updating {
+                button(text("更新中...").size(12))
+                    .padding([5, 12])
+                    .style(theme::standard_button(p))
+            } else {
+                button(text("今すぐ更新").size(12))
+                    .on_press(Message::StartUpdate)
+                    .padding([5, 12])
+                    .style(theme::primary_button(p))
+            };
+
+            let mut banner_row = row![
+                text(format!(
+                    "新しいバージョン {} が利用可能です（現在 v{}）",
+                    update.version,
+                    updater::CURRENT_VERSION
+                ))
+                .size(12)
+                .color(p.text),
+                Space::new().width(Length::Fill),
+                banner_btn,
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center);
+
+            if !self.is_updating {
+                banner_row = banner_row.push(
+                    button(text("あとで").size(12))
+                        .on_press(Message::DismissUpdate)
+                        .padding([5, 10])
+                        .style(theme::standard_button(p)),
+                );
+            }
+
+            let banner = container(banner_row)
+                .padding([10, 14])
+                .width(Length::Fill)
+                .style(theme::card_style(p));
+            root = root.push(banner);
+        }
+
+        root.push(url_card)
+            .push(settings_card)
+            .push(progress_card)
+            .push(log_section)
+            .push(footer)
             .padding(20)
-            .spacing(12)
             .height(Length::Fill)
             .into()
     }

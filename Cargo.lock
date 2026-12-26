@@ -4786,13 +4786,14 @@ dependencies = [
 
 [[package]]
 name = "yt-dl-iced"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "dirs",
  "futures-util",
  "iced",
  "reqwest",
  "rfd",
+ "serde",
  "tokio",
  "zip",
 ]
