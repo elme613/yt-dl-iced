@@ -12,12 +12,18 @@ Rust + `iced 0.14` で作成した、Windows 11 Fluent Design 風の動画・音
 - 進捗バー、ダウンロード速度、残り時間、実行ログのリアルタイム表示
 - Windows のライト／ダークテーマ自動追従
 
-## 動作要件
+## 動作要件・自動セットアップ
 
-以下のツールが `PATH` に通っている必要があります。
+`yt-dlp` と `FFmpeg` は起動時に以下の順で自動検出されます。
+
+1. `yt-dl-iced.exe` と同じフォルダ
+2. `%LOCALAPPDATA%\yt-dl-iced\bin\`
+3. システムの `PATH`
+
+見つからない場合は、**初回起動時に自動で公式配布元から `%LOCALAPPDATA%\yt-dl-iced\bin\` へダウンロード・展開**します（事前の手動インストールや `PATH` 設定は不要です）。
 
 - [yt-dlp](https://github.com/yt-dlp/yt-dlp)
-- [FFmpeg](https://ffmpeg.org/)（動画＋音声の結合、MP3/M4A 変換に必要）
+- [FFmpeg](https://github.com/BtbN/FFmpeg-Builds)（動画＋音声の結合、MP3/M4A 変換に使用）
 
 ## ビルド方法
 

@@ -1,10 +1,13 @@
 [package]
 name = "yt-dl-iced"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 
 [dependencies]
 iced = { version = "0.14", features = ["tokio"] }
-tokio = { version = "1", features = ["process", "io-util", "sync", "macros", "rt-multi-thread"] }
+tokio = { version = "1", features = ["process", "io-util", "sync", "macros", "rt-multi-thread", "fs"] }
 rfd = "0.15"
 dirs = "6"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream"] }
+futures-util = "0.3"
+zip = { version = "2", default-features = false, features = ["deflate"] }

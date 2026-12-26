@@ -81,6 +81,8 @@ pub struct DownloadRequest {
     pub format: OutputFormat,
     pub quality: VideoQuality,
     pub allow_playlist: bool,
+    pub ytdlp_path: PathBuf,
+    pub ffmpeg_dir: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone)]
@@ -107,6 +109,11 @@ pub fn build_ytdlp_args(req: &DownloadRequest) -> Vec<String> {
         "-o".to_string(),
         "%(title)s [%(id)s].%(ext)s".to_string(),
     ];
+
+    if let Some(ffmpeg_dir) = &req.ffmpeg_dir {
+        args.push("--ffmpeg-location".to_string());
+        args.push(ffmpeg_dir.to_string_lossy().to_string());
+    }
 
     if req.allow_playlist {
         args.push("--yes-playlist".to_string());
@@ -199,7 +206,7 @@ pub async fn run_download(
 ) {
     let args = build_ytdlp_args(&req);
 
-    let mut cmd = Command::new("yt-dlp");
+    let mut cmd = Command::new(&req.ytdlp_path);
     cmd.args(&args)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -275,21 +282,6 @@ pub async fn run_download(
     }
 }
 
-pub fn check_tool_available(name: &str, version_arg: &str) -> bool {
-    let mut cmd = std::process::Command::new(name);
-    cmd.arg(version_arg)
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
-
-    cmd.status().map(|s| s.success()).unwrap_or(false)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -330,10 +322,13 @@ mod tests {
             format: OutputFormat::Mp3,
             quality: VideoQuality::Best,
             allow_playlist: false,
+            ytdlp_path: PathBuf::from("yt-dlp"),
+            ffmpeg_dir: Some(PathBuf::from("C:\\Tools\\ffmpeg")),
         };
         let args = build_ytdlp_args(&req);
         assert!(args.contains(&"-x".to_string()));
         assert!(args.contains(&"mp3".to_string()));
         assert!(args.contains(&"--no-playlist".to_string()));
+        assert!(args.contains(&"--ffmpeg-location".to_string()));
     }
 }

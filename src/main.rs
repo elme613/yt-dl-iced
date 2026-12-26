@@ -2,6 +2,7 @@
 
 mod downloader;
 mod theme;
+mod tools;
 
 use downloader::{DownloadRequest, OutputFormat, ProgressEvent, VideoQuality};
 use iced::futures::SinkExt;
@@ -12,6 +13,7 @@ use iced::widget::{
 use iced::{Alignment, Element, Font, Length, Size, Task};
 use std::path::PathBuf;
 use theme::{Appearance, Win11Palette};
+use tools::{ResolvedTools, SetupEvent};
 
 const MAX_LOG_LINES: usize = 200;
 
@@ -58,7 +60,9 @@ struct App {
     format: OutputFormat,
     quality: VideoQuality,
     allow_playlist: bool,
+    is_setting_up: bool,
     is_downloading: bool,
+    tools: ResolvedTools,
     progress: f32,
     speed: String,
     eta: String,
@@ -81,6 +85,7 @@ enum Message {
     OpenFolder,
     StartDownload,
     CancelDownload,
+    SetupEvent(SetupEvent),
     DownloadEvent(ProgressEvent),
     ClearLogs,
 }
@@ -96,13 +101,29 @@ impl App {
             .or_else(dirs::home_dir)
             .unwrap_or_else(|| PathBuf::from("."));
 
-        let ytdlp_ok = downloader::check_tool_available("yt-dlp", "--version");
-        let ffmpeg_ok = downloader::check_tool_available("ffmpeg", "-version");
+        let detected = tools::detect_tools();
+        let is_setting_up = !detected.is_complete();
+        let status = if is_setting_up {
+            "必要なツールを自動セットアップ中...".to_string()
+        } else {
+            "準備完了".to_string()
+        };
 
-        let status = match (ytdlp_ok, ffmpeg_ok) {
-            (true, true) => "準備完了".to_string(),
-            (false, _) => "警告: yt-dlp が見つかりません（PATHを確認してください）".to_string(),
-            (true, false) => "注意: ffmpeg が見つかりません（結合・MP3変換に必要です）".to_string(),
+        let init_task = if is_setting_up {
+            let current = detected.clone();
+            let stream = iced::stream::channel(
+                128,
+                move |mut sender: iced::futures::channel::mpsc::Sender<Message>| async move {
+                    tools::ensure_tools(current, |event| {
+                        let _ = sender.try_send(Message::SetupEvent(event));
+                    })
+                    .await;
+                    let _ = sender.flush().await;
+                },
+            );
+            Task::run(stream, |msg| msg)
+        } else {
+            Task::none()
         };
 
         (
@@ -113,7 +134,9 @@ impl App {
                 format: OutputFormat::Mp4,
                 quality: VideoQuality::Best,
                 allow_playlist: false,
+                is_setting_up,
                 is_downloading: false,
+                tools: detected,
                 progress: 0.0,
                 speed: String::new(),
                 eta: String::new(),
@@ -123,7 +146,7 @@ impl App {
                 show_logs: true,
                 active_task: None,
             },
-            Task::none(),
+            init_task,
         )
     }
 
@@ -184,9 +207,13 @@ impl App {
                 Task::none()
             }
             Message::StartDownload => {
-                if self.is_downloading {
+                if self.is_downloading || self.is_setting_up {
                     return Task::none();
                 }
+                let Some(ytdlp_path) = self.tools.ytdlp.clone() else {
+                    self.status = "yt-dlp が利用できません".to_string();
+                    return Task::none();
+                };
                 let trimmed = self.url.trim().to_string();
                 if trimmed.is_empty() {
                     self.status = "URL を入力してください".to_string();
@@ -212,6 +239,8 @@ impl App {
                     format: self.format,
                     quality: self.quality,
                     allow_playlist: self.allow_playlist,
+                    ytdlp_path,
+                    ffmpeg_dir: self.tools.ffmpeg_dir(),
                 };
 
                 let stream = iced::stream::channel(
@@ -238,6 +267,41 @@ impl App {
                 self.eta.clear();
                 self.status = "キャンセルしました".to_string();
                 self.push_log("ユーザーによりキャンセルされました".to_string());
+                Task::none()
+            }
+            Message::SetupEvent(event) => {
+                match event {
+                    SetupEvent::Progress {
+                        tool,
+                        percent,
+                        detail,
+                    } => {
+                        self.progress = percent;
+                        self.speed = detail;
+                        self.eta.clear();
+                        self.status = format!("{tool} を自動導入中... {percent:.1}%");
+                    }
+                    SetupEvent::Log(line) => {
+                        self.push_log(line);
+                    }
+                    SetupEvent::Finished(Ok(resolved)) => {
+                        self.is_setting_up = false;
+                        self.tools = resolved;
+                        self.progress = 0.0;
+                        self.speed.clear();
+                        self.eta.clear();
+                        self.status = "準備完了".to_string();
+                        self.push_log("ツールの自動セットアップが完了しました".to_string());
+                    }
+                    SetupEvent::Finished(Err(err)) => {
+                        self.is_setting_up = false;
+                        self.progress = 0.0;
+                        self.speed.clear();
+                        self.eta.clear();
+                        self.status = format!("セットアップエラー: {err}");
+                        self.push_log(format!("セットアップエラー: {err}"));
+                    }
+                }
                 Task::none()
             }
             Message::DownloadEvent(event) => {
@@ -301,6 +365,11 @@ impl App {
             button(text("キャンセル").size(13).align_x(Alignment::Center))
                 .on_press(Message::CancelDownload)
                 .style(theme::danger_button(p))
+                .padding([9, 20])
+                .width(Length::Fixed(126.0))
+        } else if self.is_setting_up {
+            button(text("準備中...").size(13).align_x(Alignment::Center))
+                .style(theme::standard_button(p))
                 .padding([9, 20])
                 .width(Length::Fixed(126.0))
         } else {
